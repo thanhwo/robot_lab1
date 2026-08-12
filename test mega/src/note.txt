@@ -1,0 +1,80 @@
+#include <Arduino.h>
+
+#pragma pack(push, 1)
+struct MarvelmindPosition
+{
+    int64_t timestamp;
+    int32_t x;
+    int32_t y;
+    int32_t z;
+    uint8_t flags;
+    uint8_t address;
+    uint16_t orientation;
+    uint16_t timeShift;
+};
+#pragma pack(pop)
+
+void setup()
+{
+    Serial.begin(115200);
+    Serial3.begin(115200);
+}
+
+void loop()
+{
+    // Tìm FF 47
+    if (Serial3.available() < 2)
+        return;
+
+    if (Serial3.read() != 0xFF)
+        return;
+
+    if (Serial3.read() != 0x47)
+        return;
+
+    // Đọc packet ID + size
+    while (Serial3.available() < 3);
+
+    uint16_t id = Serial3.read();
+    id |= Serial3.read() << 8;
+
+    uint8_t size = Serial3.read();
+
+    // Chỉ lấy packet 0x0081, size 26
+    if (id != 0x0081 || size != sizeof(MarvelmindPosition))
+        return;
+
+    // Chờ payload + CRC
+    while (Serial3.available() < size + 2);
+
+    MarvelmindPosition pos;
+
+    Serial3.readBytes(
+        (char*)&pos,
+        sizeof(pos)
+    );
+
+    // Bỏ CRC
+    Serial3.read();
+    Serial3.read();
+
+    // Nếu tọa độ hợp lệ
+    if (!(pos.flags & 0x01))
+    {
+        float x = pos.x / 1000.0;
+        float y = pos.y / 1000.0;
+        float z = pos.z / 1000.0;
+
+        Serial.print("ID: ");
+        Serial.print(pos.address);
+
+        Serial.print(" | X: ");
+        Serial.print(x, 3);
+
+        Serial.print(" | Y: ");
+        Serial.print(y, 3);
+
+        Serial.print(" | Z: ");
+        Serial.println(z, 3);
+    }
+}

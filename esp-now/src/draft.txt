@@ -1,0 +1,213 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_now.h>
+
+
+enum RobotState
+{
+    GO_FORWARD,
+    TURN_LEFT,
+    TURN_RIGHT,
+    STOP
+};
+
+int pwmLeft = 100;
+int pwmRight = 100;
+
+RobotState state = STOP;
+//=====================================================
+// ESP-NOW
+//=====================================================
+
+uint8_t receiverMAC[] = {0x5C, 0x01, 0x3B, 0x33, 0xE3, 0x50};
+
+typedef struct
+{
+    uint8_t state;
+} ControlData;
+
+typedef struct
+{
+    long encoderLeft;
+    long encoderRight;
+    float angle;
+} OdomData;
+//-------------------------------------------------------
+
+ControlData control;
+OdomData odom;
+
+void OnDataSent(const uint8_t *mac_addr, esp_now_send_status_t status)
+{
+    Serial.print("ESP-NOW: ");
+
+    if (status == ESP_NOW_SEND_SUCCESS)
+        Serial.println("Success");
+    else
+        Serial.println("Fail");
+}
+void OnDataRecv(const uint8_t *recv_info,
+                const uint8_t *incomingData,
+                int len)
+{
+    if (len != sizeof(ControlData))
+        return;
+
+    memcpy(&control, incomingData, sizeof(ControlData));
+
+    state = (RobotState)control.state;
+
+    Serial.print("ESP-NOW Receive State: ");
+    Serial.println(state);
+}
+//=====================================================
+// UART
+//=====================================================
+
+HardwareSerial MegaSerial(2);
+
+//=====================================================
+// Robot State
+//=====================================================
+
+
+//=====================================================
+
+void receiveUART();
+void sendUART();
+void sendESPNow();
+
+//=====================================================
+
+void setup()
+{
+    Serial.begin(115200);
+
+    // UART2
+    // RX = GPIO16
+    // TX = GPIO17
+    MegaSerial.begin(115200, SERIAL_8N1, 16, 17);
+
+    // WiFi Station Mode
+    WiFi.mode(WIFI_STA);
+
+    // ESP-NOW Init
+    if (esp_now_init() != ESP_OK)
+    {
+        Serial.println("ESP-NOW Init Failed");
+        return;
+    }
+
+    esp_now_register_send_cb(OnDataSent);
+    esp_now_register_recv_cb(OnDataRecv);
+
+    esp_now_peer_info_t peerInfo = {};
+
+    memcpy(peerInfo.peer_addr, receiverMAC, 6);
+    peerInfo.channel = 0;
+    peerInfo.encrypt = false;
+
+    if (esp_now_add_peer(&peerInfo) != ESP_OK)
+    {
+        Serial.println("Add Peer Failed");
+        return;
+    }
+
+    Serial.println("ESP32 Ready");
+}
+
+//=====================================================
+
+void loop()
+{
+    receiveUART();
+
+    sendUART();
+
+    sendESPNow();
+    
+}
+
+//=====================================================
+// Receive UART from Mega
+// Format:
+// ENC,left,right,angle
+//=====================================================
+
+void receiveUART()
+{
+    if (!MegaSerial.available())
+        return;
+
+    String str = MegaSerial.readStringUntil('\n');
+
+    if (!str.startsWith("ENC,"))
+        return;
+
+    str.remove(0, 4);
+
+    int p1 = str.indexOf(',');
+    int p2 = str.indexOf(',', p1 + 1);
+
+    odom.encoderLeft = str.substring(0, p1).toInt();
+    odom.encoderRight = str.substring(p1 + 1, p2).toInt();
+    odom.angle = str.substring(p2 + 1).toFloat();
+
+    Serial.print("Encoder L: ");
+    Serial.print(odom.encoderLeft);
+
+    Serial.print("  Encoder R: ");
+    Serial.print(odom.encoderRight);
+
+    Serial.print("  Angle: ");
+    Serial.println(odom.angle);
+}
+
+//=====================================================
+// Send UART to Mega
+// Format:
+// CMD,pwmLeft,pwmRight,state
+//=====================================================
+
+void sendUART()
+{
+    static uint32_t lastSend = 0;
+
+    if (millis() - lastSend < 10)
+        return;
+
+    lastSend = millis();
+
+    MegaSerial.print("CMD,");
+    MegaSerial.print(pwmLeft);
+    MegaSerial.print(",");
+    MegaSerial.print(pwmRight);
+    MegaSerial.print(",");
+    MegaSerial.println((int)state);
+}
+
+//=====================================================
+// Send ESP-NOW
+//=====================================================
+
+void sendESPNow()
+{
+    static uint32_t lastESP = 0;
+
+    if (millis() - lastESP < 20)
+        return;
+
+    lastESP = millis();
+
+    esp_err_t result = esp_now_send(
+        receiverMAC,
+        (uint8_t *)&odom,
+        sizeof(odom));
+
+    if (result != ESP_OK)
+    {
+        Serial.print("ESP-NOW SEND Error: ");
+        Serial.println(result);
+    }
+}
+

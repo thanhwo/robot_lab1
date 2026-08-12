@@ -1,0 +1,247 @@
+#include <Arduino.h>
+#include "Config.h" 
+
+//========== Variables ==========
+float filteredAngle = 0.0;
+
+GY271 gy271(
+    -927.5,
+    -945.5,
+    1.03897,
+    0.96385,
+    0.1
+);
+
+Sonar sonar(
+    trigPinRight, echoPinRight,
+    trigPinDiaR,  echoPinDiaR,
+    trigPinMid,   echoPinMid,
+    trigPinDiaL,  echoPinDiaL,
+    trigPinLeft,  echoPinLeft
+);
+
+Motor motor(
+    ENA,
+    IN1,
+    IN2,
+    ENB,
+    IN3,
+    IN4);
+
+Encoder encoder(
+    ENC_Left_C1,
+    ENC_Left_C2,
+    ENC_Right_C1,
+    ENC_Right_C2);
+enum RobotState {
+    GO_FORWARD,
+    TURN_LEFT,
+    TURN_RIGHT,
+    STOP,
+    BACKWARD
+};
+
+RobotState state = STOP;
+
+// Khai báo hàm
+void foundObject();
+void robotMove(RobotState state, int pwmA, int pwmB);
+void receiveUART();
+void sendUART();
+void printDebugInfo();
+
+
+void readEncoderLeft()
+{
+    encoder.readLeft();
+}
+
+void readEncoderRight()
+{
+    encoder.readRight();
+}
+void setup() {
+    Serial.begin(115200);
+    Serial2.begin(115200);
+   
+    MARVELMIND_SERIAL.begin(115200); 
+    Serial.println("Đang đợi dữ liệu từ Marvelmind...");
+  // --- Khởi tạo Sonar & Motor ---
+    sonar.begin();
+    distance = sonar.getArray();
+    pinMode(ENA, OUTPUT); pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+    pinMode(ENB, OUTPUT); pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+
+    pinMode(ENC_Left_C1, INPUT_PULLUP); pinMode(ENC_Left_C2, INPUT_PULLUP);
+    pinMode(ENC_Right_C1, INPUT_PULLUP); pinMode(ENC_Right_C2, INPUT_PULLUP);
+
+    attachInterrupt(digitalPinToInterrupt(ENC_Left_C1), readEncoderLeft, RISING);
+    attachInterrupt(digitalPinToInterrupt(ENC_Right_C1), readEncoderRight, RISING);
+    motor.begin();
+    encoder.begin();
+    
+    gy271.begin();
+
+    Serial.println("READY");
+}
+
+void loop()
+{
+    sendUART();
+
+    receiveUART();
+
+    sonar.scan();
+    distance = sonar.getArray();
+
+    if (state == GO_FORWARD)
+        foundObject();
+
+    robotMove(state, pwmA, pwmB);
+
+    while (MARVELMIND_SERIAL.available()) {
+    uint8_t c = MARVELMIND_SERIAL.read();
+    
+    // Máy trạng thái (State machine) để bắt đúng 5 bytes Header của gói 0x0001
+    // Header cần tìm: 0xFF 0x47 0x01 0x00 0x10
+    if (rx_index == 0 && c != 0xFF) continue;
+    if (rx_index == 1 && c != 0x47) { rx_index = 0; continue; }
+    if (rx_index == 2 && c != 0x01) { rx_index = 0; continue; }
+    if (rx_index == 3 && c != 0x00) { rx_index = 0; continue; }
+    if (rx_index == 4 && c != 0x10) { rx_index = 0; continue; }
+    
+    // Nếu byte hợp lệ, lưu vào buffer
+    rx_buffer[rx_index++] = c;
+    
+    // Khi nhận đủ 23 bytes (5 byte header + 16 byte payload + 2 byte CRC)
+    if (rx_index == PACKET_SIZE) {
+      parsePacket();
+      rx_index = 0; // Đặt lại bộ đếm để sẵn sàng nhận gói tin tiếp theo
+    } else {
+        Serial.print("Received byte: 0x");
+        Serial.println(c, HEX); 
+    }
+  }
+}
+// ===================================================================
+// CÁC HÀM ĐIỀU KHIỂN ROBOT CŨ
+// ===================================================================
+void sendUART()
+{
+    static unsigned long lastSend = 0;
+
+    if (millis() - lastSend < 10)   // 100 Hz
+        return;
+
+    lastSend = millis();
+
+    Serial2.print("ENC,");
+    Serial2.print(encoder.getLeft());
+    Serial2.print(",");
+    Serial2.print(encoder.getRight());
+    Serial2.print(",");
+    Serial2.println(gy271.getFilteredAngle(), 2);
+}
+void receiveUART()
+{
+    static char rxBuffer[40];
+    static uint8_t index = 0;
+
+    while (Serial2.available())
+    {
+        char c = Serial2.read();
+
+        // Kết thúc một dòng
+        if (c == '\n')
+        {
+            rxBuffer[index] = '\0';
+            index = 0;
+
+            int pwmL, pwmR, cmd;
+
+            if (sscanf(rxBuffer, "CMD,%d,%d,%d", &pwmL, &pwmR, &cmd) == 3)
+            {
+                pwmA = constrain(pwmL, 0, 255);
+                pwmB = constrain(pwmR, 0, 255);
+                state = (RobotState)cmd;
+
+                // Debug
+                Serial.print("PWM L: ");
+                Serial.print(pwmA);
+
+                Serial.print("  PWM R: ");
+                Serial.print(pwmB);
+
+                Serial.print("  State: ");
+                Serial.println((int)state);
+            }
+        }
+        else
+        {
+            if (index < sizeof(rxBuffer) - 1)
+            {
+                rxBuffer[index++] = c;
+            }
+        }
+    }
+}
+void foundObject() {
+    if (distance[2] > SAFE_DISTANCE && distance[1] > SAFE_DISTANCE && distance[3] > SAFE_DISTANCE) {
+        state = GO_FORWARD; return;
+    }
+    if (distance[2] <= SAFE_DISTANCE) {
+        int leftSpace  = distance[3] + distance[4];
+        int rightSpace = distance[1] + distance[0];
+        state = (leftSpace >= rightSpace) ? TURN_LEFT : TURN_RIGHT; return;
+    }
+    if (distance[3] <= SAFE_DISTANCE) {
+        int leftSpace  = distance[4];
+        int rightSpace = distance[1] + distance[0];
+        state = (leftSpace >= rightSpace) ? TURN_LEFT : TURN_RIGHT; return;
+    }
+    if (distance[1] <= SAFE_DISTANCE) {
+        int leftSpace  = distance[3] + distance[4];
+        int rightSpace = distance[0];
+        state = (leftSpace >= rightSpace) ? TURN_LEFT : TURN_RIGHT; return;
+    }
+    if (distance [0] < 10 ) { state = TURN_LEFT; return; }
+    if (distance [4] < 10 ) { state = TURN_RIGHT; return; }
+}
+
+void robotMove(RobotState state, int pwmA, int pwmB)
+{
+    switch(state)
+    {
+        case GO_FORWARD:
+            motor.forward(pwmA, pwmB);
+            break;
+
+        case TURN_LEFT:
+            motor.turnLeft(pwmA, pwmB);
+            break;
+
+        case TURN_RIGHT:
+            motor.turnRight(pwmA, pwmB);
+            break;
+
+        case STOP:
+            motor.stop();
+            break;
+
+        case BACKWARD:
+            motor.backward(pwmA, pwmB);
+            break;
+    }
+}
+
+void printDebugInfo()
+{
+    Serial.print("Encoder Left: ");
+    Serial.print(encoder.getLeft());
+    
+    Serial.print(" Encoder Right: ");
+    Serial.print(encoder.getRight());
+
+    Serial.print(" Robot Angle: ");
+    Serial.println(gy271.getFilteredAngle(), 2); 
+}
