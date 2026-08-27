@@ -11,6 +11,9 @@
 #include <QMC5883LCompass.h>
 #include "GY271.h"
 #include "Marvelmind.h"
+#include "RobotTypes.h"
+#include "Navigation.h"
+#include "UARTManager.h"
 
 //---------- DINH NGHIA CAC CHAN ------------//
 // --- CẤU HÌNH CHÂN ĐỘNG CƠ A (Bánh TRÁI) ---
